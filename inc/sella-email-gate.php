@@ -1,6 +1,6 @@
 <?php
 /**
- * An email address, and a phone number for those who like, before paying.
+ * An email address and a phone number before paying.
  *
  * A guest who heads for the checkout, from the cart drawer's "לתשלום" button
  * or any other link to it, stays where they are and a popup asks for an email
@@ -10,8 +10,8 @@
  * cart and their address, and the abandoned-cart email can reach them
  * (sella-abandoned-cart.php).
  *
- * The phone number is optional. Given one, it goes on that order and in the
- * checkout's phone field. A box, unticked to begin with, asks for leave to
+ * "המשך לתשלום" asks for a phone number too, which goes on that order and in
+ * the checkout's phone field. A box, unticked to begin with, asks for leave to
  * send news by email and SMS. Ticked, the order notes the consent and the
  * lead carries the phone number, which ActiveTrail takes as the mobile
  * (sella-activetrail.php). Unticked, the lead has the address alone, as
@@ -23,7 +23,7 @@
  *
  * Nothing is verified, so no account is opened or logged into: an address
  * typed in proves nothing about who typed it. "המשך כאורח" goes on without
- * an address at all.
+ * an address or a phone number at all.
  *
  * Signed-in customers never see the popup; the shop knows their address.
  *
@@ -273,8 +273,8 @@ function sella_eg_render_popup() {
 				<form class="sella-eg__form" data-eg-form novalidate>
 					<label class="sella-eg__label" for="sella-eg-email">כתובת מייל</label>
 					<input class="sella-eg__input" type="email" id="sella-eg-email" name="email" autocomplete="email" inputmode="email" dir="ltr" required>
-					<label class="sella-eg__label sella-eg__label--next" for="sella-eg-phone">טלפון (לא חובה)</label>
-					<input class="sella-eg__input" type="tel" id="sella-eg-phone" name="phone" autocomplete="tel" inputmode="tel" dir="ltr" maxlength="25">
+					<label class="sella-eg__label sella-eg__label--next" for="sella-eg-phone">טלפון</label>
+					<input class="sella-eg__input" type="tel" id="sella-eg-phone" name="phone" autocomplete="tel" inputmode="tel" dir="ltr" maxlength="25" required>
 					<label class="sella-eg__consent">
 						<input type="checkbox" name="consent" value="1">
 						<span><?php echo esc_html( SELLA_EG_CONSENT_LABEL ); ?></span>
@@ -315,7 +315,8 @@ function sella_eg_assets() {
 			'redirect' => wc_get_checkout_url(),
 			'strings'  => [
 				'email'      => 'נא להזין כתובת מייל תקינה',
-				'phone'      => 'מספר הטלפון לא תקין. אפשר לתקן אותו או להשאיר ריק.',
+				'phoneEmpty' => 'נא להזין מספר טלפון',
+				'phone'      => 'מספר הטלפון לא תקין. למשל: 050-1234567',
 				'continuing' => 'ממשיכים לתשלום...',
 				'error'      => 'משהו השתבש. נסו שוב בעוד רגע.',
 			],
@@ -350,8 +351,9 @@ add_action( 'wc_ajax_sella_eg_state', 'sella_eg_ajax_state' );
  *
  * With an address, it goes in the checkout's email field and an order is
  * opened at once, pending payment, under it. A phone number goes on that order
- * and in the checkout's phone field, the latter without an address too. One
- * that is no number is left out, and never stops the shopper.
+ * and in the checkout's phone field, the latter without an address too.
+ * "המשך לתשלום" (pay) must have one; "המשך כאורח" leaves out one that is no
+ * number, and goes on.
  *
  * @return void
  */
@@ -370,9 +372,15 @@ function sella_eg_ajax_continue() {
 	$phone = isset( $_POST['phone'] ) ? sella_eg_clean_phone( sanitize_text_field( wp_unslash( $_POST['phone'] ) ) ) : '';
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked above.
 	$consent = ! empty( $_POST['consent'] ) && '1' === $_POST['consent'];
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked above.
+	$pay = isset( $_POST['mode'] ) && 'pay' === $_POST['mode'];
 
-	if ( '' !== $email && ! is_email( $email ) ) {
+	if ( ( $pay && '' === $email ) || ( '' !== $email && ! is_email( $email ) ) ) {
 		wp_send_json_error( [ 'message' => 'נא להזין כתובת מייל תקינה' ], 400 );
+	}
+
+	if ( $pay && '' === $phone ) {
+		wp_send_json_error( [ 'message' => 'נא להזין מספר טלפון תקין' ], 400 );
 	}
 
 	if ( ! WC()->session ) {

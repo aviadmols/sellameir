@@ -1,5 +1,5 @@
 /**
- * An email address, and a phone number for those who like, before paying.
+ * An email address and a phone number before paying.
  *
  * A guest who clicks through to the checkout, from the cart drawer's button or
  * anywhere else, stays where they are and the popup opens. Once they give an
@@ -44,36 +44,38 @@
 
   /* The same numbers sella_eg_clean_phone() accepts. */
   function phoneOk(value) {
-    return /^\+?[0-9]{9,15}$/.test(value.replace(/[\s\-.()\/‐-―‎‏‪-‮⁦-⁩]/g, ''));
+    return /^\+?[0-9]{9,15}$/.test(value.replace(/[\s\-.()\/\u2010-\u2015\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''));
   }
 
   /*
-   * On to the checkout. "המשך לתשלום" needs the address, which goes on the
-   * order the server opens for the cart; "המשך כאורח" goes on without one,
-   * though an address already typed in is sent along. The phone number may
-   * always be left empty; only "המשך לתשלום" stops to have a wrong one put
-   * right.
+   * On to the checkout. "המשך לתשלום" needs the address and the phone number,
+   * which go on the order the server opens for the cart; "המשך כאורח" goes on
+   * without them, though what is already typed in, and right, is sent along.
    */
-  function proceed(needEmail) {
+  function proceed(pay) {
     var email = emailInput.value.trim();
     var valid = !!email && emailInput.checkValidity();
     var phone = phoneInput ? phoneInput.value.trim() : '';
     var phoneValid = !!phone && phoneOk(phone);
 
-    if (needEmail && !valid) {
+    if (pay && !valid) {
       say(settings.strings.email, true);
       emailInput.focus();
       return;
     }
 
-    if (needEmail && phone && !phoneValid) {
-      say(settings.strings.phone, true);
+    if (pay && phoneInput && !phoneValid) {
+      say(phone ? settings.strings.phone : (settings.strings.phoneEmpty || settings.strings.phone), true);
       phoneInput.focus();
       return;
     }
 
     var body = new FormData();
     body.append('nonce', settings.nonce);
+    // Not on a page stored before the phone field, so the server does not ask for one it never showed.
+    if (pay && phoneInput) {
+      body.append('mode', 'pay');
+    }
     body.append('email', valid ? email : '');
     body.append('phone', phoneValid ? phone : '');
     body.append('consent', consentInput && consentInput.checked ? '1' : '');
