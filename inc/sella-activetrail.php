@@ -527,9 +527,11 @@ function sella_at_books( $saved = array() ) {
  * - fields: labels of the form's own fields, when known;
  * - own: what else the form asks or holds, as sources (see sella_at_sources);
  * - person: whether the name and phone may be known, beyond the address;
+ * - consent: whether its leads say if they consented to marketing, so the
+ *   card can send only those who did (sella_at_lead_consented());
  * - places: where it is shown; used: false when it is not in use.
  *
- * @return array<string, array{label: string, kind: string, page: string, note: string, fields: string[], own: string[], person: bool, places: string[], used: bool}>
+ * @return array<string, array{label: string, kind: string, page: string, note: string, fields: string[], own: string[], person: bool, consent: bool, places: string[], used: bool}>
  */
 function sella_at_channels() {
 	global $wpdb;
@@ -537,15 +539,16 @@ function sella_at_channels() {
 	$channel = function ( $values ) {
 		return array_merge(
 			array(
-				'label'  => '',
-				'kind'   => 'form',
-				'page'   => '',
-				'note'   => '',
-				'fields' => array(),
-				'own'    => array(),
-				'person' => true,
-				'places' => array( 'site' ),
-				'used'   => true,
+				'label'   => '',
+				'kind'    => 'form',
+				'page'    => '',
+				'note'    => '',
+				'fields'  => array(),
+				'own'     => array(),
+				'person'  => true,
+				'consent' => false,
+				'places'  => array( 'site' ),
+				'used'    => true,
 			),
 			$values
 		);
@@ -581,8 +584,9 @@ function sella_at_channels() {
 				'kind'   => 'checkout_email',
 				'note'   => 'הפופאפ שמבקש מייל לפני המעבר לתשלום; הנייד נשלח רק ממי שסימן אישור דיוור',
 				'fields' => array( 'אישור דיוור' ),
-				'own'    => array( '{email}', '{phone}' ),
-				'person' => false,
+				'own'     => array( '{email}', '{phone}' ),
+				'person'  => false,
+				'consent' => true,
 				'places' => $checkout > 0 ? array( 'post:' . $checkout ) : array( 'site' ),
 			)
 		),
@@ -1591,6 +1595,9 @@ function sella_at_send_lead( $lead, $force = false ) {
 	if ( ! is_email( (string) ( $row->email ?? '' ) ) ) {
 		return $save( 'skip:אין מייל' );
 	}
+	if ( sella_at_consent_only( $row ) && ! sella_at_lead_consented( $row ) ) {
+		return $save( 'skip:לא אישר דיוור' );
+	}
 
 	$route = sella_at_route( $row );
 	if ( ! $route ) {
@@ -1614,6 +1621,35 @@ function sella_at_send_lead( $lead, $force = false ) {
 	}
 
 	return $save( 'ok:' . implode( ',', $sent ) );
+}
+
+/**
+ * Whether a lead's card sends only those who consented to marketing: the
+ * card of its channel, or of its kind.
+ *
+ * @param object $row Lead row.
+ * @return bool
+ */
+function sella_at_consent_only( $row ) {
+	$routes = (array) sella_at_settings()['routes'];
+	foreach ( array_unique( array_filter( array( (string) ( $row->channel ?? '' ), (string) ( $row->type ?? '' ) ) ) ) as $key ) {
+		if ( isset( $routes[ $key ] ) ) {
+			return ! empty( $routes[ $key ]['consent_only'] );
+		}
+	}
+	return false;
+}
+
+/**
+ * Whether a lead consented to marketing: its "אישור דיוור" field says yes
+ * (the popup before checkout, sella-email-gate.php).
+ *
+ * @param object $row Lead row.
+ * @return bool
+ */
+function sella_at_lead_consented( $row ) {
+	$fields = ! empty( $row->fields ) ? json_decode( (string) $row->fields, true ) : array();
+	return is_array( $fields ) && 'כן' === ( $fields['אישור דיוור'] ?? '' );
 }
 
 /**
@@ -1779,7 +1815,9 @@ function sella_at_sanitize_map( $posted ) {
  * the map, and on the first-chapter card a group by chapter.
  *
  * @param array $posted Unslashed.
- * @return array{groups: int[], map: array, off: bool, books: array<int, int>}
+ * And who is sent, on a card whose leads say whether they consented.
+ *
+ * @return array{groups: int[], map: array, off: bool, books: array<int, int>, consent_only: bool}
  */
 function sella_at_sanitize_route( $posted ) {
 	$choice = isset( $posted['group'] ) ? sanitize_text_field( $posted['group'] ) : '';
@@ -1801,8 +1839,9 @@ function sella_at_sanitize_route( $posted ) {
 	return array(
 		'groups' => array_values( array_unique( $groups ) ),
 		'map'    => sella_at_sanitize_map( $posted['map'] ?? array() ),
-		'off'    => 'off' === $choice,
-		'books'  => $books,
+		'off'          => 'off' === $choice,
+		'books'        => $books,
+		'consent_only' => isset( $posted['who'] ) && 'consent' === $posted['who'],
 	);
 }
 
@@ -1834,7 +1873,7 @@ function sella_at_handle_admin_actions() {
 				continue;
 			}
 			$route = sella_at_sanitize_route( $entry );
-			if ( $route['off'] || $route['groups'] || $route['map'] || $route['books'] ) {
+			if ( $route['off'] || $route['groups'] || $route['map'] || $route['books'] || $route['consent_only'] ) {
 				$routes[ $channel ] = $route;
 			}
 		}
@@ -1900,7 +1939,8 @@ function sella_at_handle_admin_actions() {
 				'message'    => '',
 				'source'     => isset( $channels[ $channel ] ) ? $channels[ $channel ]['label'] : 'בדיקה',
 				'page_url'   => isset( $channels[ $channel ] ) ? $channels[ $channel ]['page'] : '',
-				'fields'     => null,
+				// On a card that sends only those who consented, the test is one of them.
+				'fields'     => ! empty( $channels[ $channel ]['consent'] ) ? wp_json_encode( array( 'אישור דיוור' => 'כן' ), JSON_UNESCAPED_UNICODE ) : null,
 				'created_at' => current_time( 'mysql' ),
 			);
 			// A test sends no chapter, but a card that maps the link should show one.
@@ -2087,6 +2127,9 @@ function sella_at_card( $args ) {
 	} else {
 		$state = '' !== $by_book ? $by_book : $args['empty_label'];
 	}
+	if ( ! empty( $args['consent'] ) && ! empty( $route['consent_only'] ) && 'off' !== $chosen ) {
+		$state .= ' · רק מי שאישר דיוור';
+	}
 	?>
 	<details class="sella-at-card sella-at-card--<?php echo esc_attr( $args['kind'] ); ?><?php echo $active ? ' is-active' : ''; ?><?php echo 'off' === $chosen ? ' is-off' : ''; ?>" data-places="<?php echo esc_attr( implode( ' ', $args['places'] ?? array() ) ); ?>" <?php echo ! empty( $args['unused'] ) ? 'data-unused hidden' : ''; ?> <?php echo ! empty( $args['open'] ) ? 'open' : ''; ?>>
 		<summary>
@@ -2118,6 +2161,15 @@ function sella_at_card( $args ) {
 						<span>קבוצות נוספות (מזהים, בפסיק)</span>
 						<input type="text" name="<?php echo esc_attr( $name ); ?>[more]" value="<?php echo esc_attr( $more ); ?>" class="sella-at-more" dir="ltr" placeholder="123, 456" />
 					</label>
+					<?php if ( ! empty( $args['consent'] ) ) : ?>
+						<label>
+							<span>מי נשלח</span>
+							<select name="<?php echo esc_attr( $name ); ?>[who]" class="sella-at-who">
+								<option value="">כולם, גם מי שלא אישר דיוור</option>
+								<option value="consent" <?php selected( ! empty( $route['consent_only'] ) ); ?>>רק מי שאישר דיוור</option>
+							</select>
+						</label>
+					<?php endif; ?>
 				</div>
 			<?php endif; ?>
 
@@ -2488,6 +2540,7 @@ function sella_at_render_admin_page() {
 							'places'      => $channel['used'] ? $channel['places'] : array(),
 							'unused'      => ! $channel['used'],
 							'books'       => 'first_chapter' === $key ? $books : array(),
+							'consent'     => ! empty( $channel['consent'] ),
 						)
 					);
 				}

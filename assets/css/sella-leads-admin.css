@@ -477,8 +477,10 @@
   max-width: 100%;
 }
 
-.sella-at-card__group .sella-at-more {
+.sella-at-card__group .sella-at-more,
+.sella-at-card__group .sella-at-who {
   width: 100%;
+  max-width: 100%;
 }
 
 .sella-at-books {
