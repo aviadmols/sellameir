@@ -130,6 +130,10 @@
   font-weight: 400;
 }
 
+.sella-eg__label--next {
+  margin-top: 4px;
+}
+
 .sella-eg .sella-eg__input {
   width: 100%;
   min-height: 46px;
@@ -149,6 +153,28 @@
   border-color: var(--sella-eg-accent);
   box-shadow: none !important;
   outline: none;
+}
+
+/* Marketing consent: unticked to begin with, a line of small print. */
+.sella-eg__consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 2px;
+  color: var(--sella-eg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.sella-eg .sella-eg__consent input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 1px 0 0;
+  accent-color: var(--sella-eg-accent);
+  cursor: pointer;
 }
 
 .sella-eg__submit {

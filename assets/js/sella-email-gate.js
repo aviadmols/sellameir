@@ -1,10 +1,10 @@
 /**
- * An email address before paying.
+ * An email address, and a phone number for those who like, before paying.
  *
  * A guest who clicks through to the checkout, from the cart drawer's button or
  * anywhere else, stays where they are and the popup opens. Once they give an
  * address, or choose to go on without one, the browser goes on to the
- * checkout, where the address is already in the email field.
+ * checkout, where what they gave is already in the fields.
  *
  * Settings arrive in sellaEmailGate from sella-email-gate.php.
  */
@@ -21,6 +21,9 @@
   var root = modal.querySelector('[data-sella-eg]');
   var form = root.querySelector('[data-eg-form]');
   var emailInput = form.querySelector('input[name="email"]');
+  // Not there on a page stored before the field was added.
+  var phoneInput = form.querySelector('input[name="phone"]');
+  var consentInput = form.querySelector('input[name="consent"]');
   var message = root.querySelector('[data-eg-message]');
   var busy = false;
   var returnFocus = null;
@@ -39,14 +42,23 @@
     root.classList.toggle('is-busy', value);
   }
 
+  /* The same numbers sella_eg_clean_phone() accepts. */
+  function phoneOk(value) {
+    return /^\+?[0-9]{9,15}$/.test(value.replace(/[\s\-.()\/‐-―‎‏‪-‮⁦-⁩]/g, ''));
+  }
+
   /*
    * On to the checkout. "המשך לתשלום" needs the address, which goes on the
    * order the server opens for the cart; "המשך כאורח" goes on without one,
-   * though an address already typed in is sent along.
+   * though an address already typed in is sent along. The phone number may
+   * always be left empty; only "המשך לתשלום" stops to have a wrong one put
+   * right.
    */
   function proceed(needEmail) {
     var email = emailInput.value.trim();
     var valid = !!email && emailInput.checkValidity();
+    var phone = phoneInput ? phoneInput.value.trim() : '';
+    var phoneValid = !!phone && phoneOk(phone);
 
     if (needEmail && !valid) {
       say(settings.strings.email, true);
@@ -54,9 +66,17 @@
       return;
     }
 
+    if (needEmail && phone && !phoneValid) {
+      say(settings.strings.phone, true);
+      phoneInput.focus();
+      return;
+    }
+
     var body = new FormData();
     body.append('nonce', settings.nonce);
     body.append('email', valid ? email : '');
+    body.append('phone', phoneValid ? phone : '');
+    body.append('consent', consentInput && consentInput.checked ? '1' : '');
 
     setBusy(true);
     say(settings.strings.continuing);

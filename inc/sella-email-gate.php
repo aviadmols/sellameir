@@ -1,6 +1,6 @@
 <?php
 /**
- * An email address before paying.
+ * An email address, and a phone number for those who like, before paying.
  *
  * A guest who heads for the checkout, from the cart drawer's "לתשלום" button
  * or any other link to it, stays where they are and a popup asks for an email
@@ -9,6 +9,13 @@
  * field. So a shopper who leaves before paying is still on record with their
  * cart and their address, and the abandoned-cart email can reach them
  * (sella-abandoned-cart.php).
+ *
+ * The phone number is optional. Given one, it goes on that order and in the
+ * checkout's phone field. A box, unticked to begin with, asks for leave to
+ * send news by email and SMS. Ticked, the order notes the consent and the
+ * lead carries the phone number, which ActiveTrail takes as the mobile
+ * (sella-activetrail.php). Unticked, the lead has the address alone, as
+ * before: the number was given for the order, not for marketing.
  *
  * It is one order for the whole visit: as the cart changes the order follows,
  * and placing the order at the checkout fills in this same order rather than
@@ -31,6 +38,19 @@ if ( ! defined( 'ABSPATH' ) ) {
  * The cookie that remembers a guest's choice beside the cart session.
  */
 const SELLA_EG_COOKIE = 'sella_guest';
+
+/**
+ * The marketing consent box in the popup.
+ */
+const SELLA_EG_CONSENT_LABEL = 'אני רוצה לקבל במייל וב-SMS עדכונים על מבצעים, אירועים וספרים חדשים';
+
+/**
+ * Where a lead from the popup came from, by whether the shopper consented.
+ * The leads list keeps one lead per address and source, so consenting after
+ * an earlier visit without it still records a lead, with the phone number.
+ */
+const SELLA_EG_SOURCE         = 'פופאפ לפני תשלום';
+const SELLA_EG_SOURCE_CONSENT = 'פופאפ לפני תשלום, אישר דיוור';
 
 /**
  * Whether the popup is switched on, in the abandoned-cart settings.
@@ -66,7 +86,8 @@ function sella_eg_guest_email() {
 	 * before the popup's request has written it. The cookie set beside it has
 	 * the address already.
 	 */
-	$email = (string) sella_eg_guest_cookie();
+	$cookie = sella_eg_guest_cookie();
+	$email  = $cookie ? $cookie['email'] : '';
 
 	if ( '' !== $email ) {
 		if ( ! WC()->session->has_session() && ! headers_sent() ) {
@@ -81,56 +102,101 @@ function sella_eg_guest_email() {
 }
 
 /**
- * The signature on a guest cookie for an address.
+ * The phone number a guest gave in the popup, from their cart session or, as
+ * with the address, from the cookie beside it.
  *
- * @param string $email Address, or an empty string.
  * @return string
  */
-function sella_eg_signature( $email ) {
-	return substr( hash_hmac( 'sha256', 'guest|' . $email, wp_salt( 'auth' ) ), 0, 32 );
+function sella_eg_guest_phone() {
+	if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+		return '';
+	}
+
+	$phone = (string) WC()->session->get( 'sella_guest_phone', '' );
+
+	if ( '' !== $phone ) {
+		return $phone;
+	}
+
+	$cookie = sella_eg_guest_cookie();
+
+	return $cookie ? $cookie['phone'] : '';
+}
+
+/**
+ * A typed phone number without its spaces and dashes, or '' when it is not a
+ * number one can call. Landlines pass, as they do at the checkout. The
+ * popup's script holds to the same rule.
+ *
+ * @param string $phone Typed number.
+ * @return string
+ */
+function sella_eg_clean_phone( $phone ) {
+	// A number copied from a contact card can carry invisible direction marks.
+	$phone = (string) preg_replace( '/[\s\-.()\/\x{2010}-\x{2015}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u', '', (string) $phone );
+
+	return preg_match( '/^\+?[0-9]{9,15}$/', $phone ) ? $phone : '';
+}
+
+/**
+ * The signature on a guest cookie for an address and a phone number.
+ *
+ * @param string $email Address, or an empty string.
+ * @param string $phone Phone number, or an empty string.
+ * @return string
+ */
+function sella_eg_signature( $email, $phone = '' ) {
+	return substr( hash_hmac( 'sha256', 'guest|' . $email . ( '' !== $phone ? '|' . $phone : '' ), wp_salt( 'auth' ) ), 0, 32 );
 }
 
 /**
  * Remember a guest's choice in the browser as well as in the session: the
- * address and a signature, so it cannot be made up. An empty address is a
- * guest who gave none.
+ * address, the phone number if there is one, and a signature, so they cannot
+ * be made up. An empty address is a guest who gave none.
  *
  * @param string $email Address, or an empty string.
+ * @param string $phone Phone number, or an empty string.
  * @return void
  */
-function sella_eg_remember_guest( $email ) {
+function sella_eg_remember_guest( $email, $phone = '' ) {
 	if ( headers_sent() ) {
 		return;
 	}
 
 	// Until the browser closes, like the cart session itself.
-	wc_setcookie( SELLA_EG_COOKIE, rawurlencode( $email ) . '|' . sella_eg_signature( $email ), 0, is_ssl(), true );
+	wc_setcookie( SELLA_EG_COOKIE, rawurlencode( $email ) . ( '' !== $phone ? '|' . rawurlencode( $phone ) : '' ) . '|' . sella_eg_signature( $email, $phone ), 0, is_ssl(), true );
 }
 
 /**
- * The address a guest cookie vouches for, or null when there is none or it
- * does not check out.
+ * The address and phone number a guest cookie vouches for, either of them
+ * possibly empty, or null when there is no cookie or it does not check out.
  *
- * @return string|null
+ * @return array{email: string, phone: string}|null
  */
 function sella_eg_guest_cookie() {
 	if ( empty( $_COOKIE[ SELLA_EG_COOKIE ] ) ) {
 		return null;
 	}
 
-	$parts = explode( '|', (string) wp_unslash( $_COOKIE[ SELLA_EG_COOKIE ] ), 2 ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- checked against its signature below.
+	// address|signature, or address|phone|signature.
+	$parts = explode( '|', (string) wp_unslash( $_COOKIE[ SELLA_EG_COOKIE ] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- checked against its signature below.
 
-	if ( 2 !== count( $parts ) ) {
+	if ( 2 !== count( $parts ) && 3 !== count( $parts ) ) {
 		return null;
 	}
 
-	$email = rawurldecode( $parts[0] );
+	$signature = (string) array_pop( $parts );
+	$email     = rawurldecode( $parts[0] );
+	$phone     = rawurldecode( $parts[1] ?? '' );
 
-	if ( ( '' !== $email && ! is_email( $email ) ) || ! hash_equals( sella_eg_signature( $email ), $parts[1] ) ) {
+	if ( ( '' !== $email && ! is_email( $email ) ) || ! hash_equals( sella_eg_signature( $email, $phone ), $signature ) ) {
 		return null;
 	}
 
-	return $email;
+	return [
+		'email' => $email,
+		'phone' => $phone,
+	];
 }
 
 /**
@@ -151,9 +217,7 @@ function sella_eg_is_guest() {
 		return true;
 	}
 
-	$email = sella_eg_guest_cookie();
-
-	if ( null === $email ) {
+	if ( null === sella_eg_guest_cookie() ) {
 		return false;
 	}
 
@@ -209,6 +273,12 @@ function sella_eg_render_popup() {
 				<form class="sella-eg__form" data-eg-form novalidate>
 					<label class="sella-eg__label" for="sella-eg-email">כתובת מייל</label>
 					<input class="sella-eg__input" type="email" id="sella-eg-email" name="email" autocomplete="email" inputmode="email" dir="ltr" required>
+					<label class="sella-eg__label sella-eg__label--next" for="sella-eg-phone">טלפון (לא חובה)</label>
+					<input class="sella-eg__input" type="tel" id="sella-eg-phone" name="phone" autocomplete="tel" inputmode="tel" dir="ltr" maxlength="25">
+					<label class="sella-eg__consent">
+						<input type="checkbox" name="consent" value="1">
+						<span><?php echo esc_html( SELLA_EG_CONSENT_LABEL ); ?></span>
+					</label>
 					<button type="submit" class="sella-eg__submit">המשך לתשלום</button>
 					<button type="button" class="sella-eg__guest" data-eg-guest>המשך כאורח</button>
 				</form>
@@ -245,6 +315,7 @@ function sella_eg_assets() {
 			'redirect' => wc_get_checkout_url(),
 			'strings'  => [
 				'email'      => 'נא להזין כתובת מייל תקינה',
+				'phone'      => 'מספר הטלפון לא תקין. אפשר לתקן אותו או להשאיר ריק.',
 				'continuing' => 'ממשיכים לתשלום...',
 				'error'      => 'משהו השתבש. נסו שוב בעוד רגע.',
 			],
@@ -278,7 +349,9 @@ add_action( 'wc_ajax_sella_eg_state', 'sella_eg_ajax_state' );
  * Send the shopper to the checkout as a guest, with an address or without.
  *
  * With an address, it goes in the checkout's email field and an order is
- * opened at once, pending payment, under it.
+ * opened at once, pending payment, under it. A phone number goes on that order
+ * and in the checkout's phone field, the latter without an address too. One
+ * that is no number is left out, and never stops the shopper.
  *
  * @return void
  */
@@ -293,6 +366,10 @@ function sella_eg_ajax_continue() {
 
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked above.
 	$email = isset( $_POST['email'] ) ? sanitize_email( wp_unslash( $_POST['email'] ) ) : '';
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked above.
+	$phone = isset( $_POST['phone'] ) ? sella_eg_clean_phone( sanitize_text_field( wp_unslash( $_POST['phone'] ) ) ) : '';
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked above.
+	$consent = ! empty( $_POST['consent'] ) && '1' === $_POST['consent'];
 
 	if ( '' !== $email && ! is_email( $email ) ) {
 		wp_send_json_error( [ 'message' => 'נא להזין כתובת מייל תקינה' ], 400 );
@@ -305,7 +382,16 @@ function sella_eg_ajax_continue() {
 	// A guest's session lives only in memory until it is given a cookie.
 	WC()->session->set_customer_session_cookie( true );
 	WC()->session->set( 'sella_guest', true );
-	sella_eg_remember_guest( $email );
+	sella_eg_remember_guest( $email, $phone );
+
+	if ( $phone ) {
+		WC()->session->set( 'sella_guest_phone', $phone );
+
+		if ( WC()->customer ) {
+			WC()->customer->set_billing_phone( $phone );
+			WC()->customer->save();
+		}
+	}
 
 	if ( $email ) {
 		WC()->session->set( 'sella_guest_email', $email );
@@ -315,17 +401,22 @@ function sella_eg_ajax_continue() {
 			WC()->customer->save();
 		}
 
-		sella_eg_pending_order( $email );
+		sella_eg_pending_order( $email, $phone, $consent );
 
-		// In the leads list too (sella-leads.php).
+		// In the leads list too (sella-leads.php), and from there to ActiveTrail.
 		if ( function_exists( 'sella_leads_add' ) ) {
-			sella_leads_add(
-				[
-					'type'   => 'checkout_email',
-					'email'  => $email,
-					'source' => 'פופאפ לפני תשלום',
-				]
-			);
+			$lead = [
+				'type'   => 'checkout_email',
+				'email'  => $email,
+				'source' => $consent ? SELLA_EG_SOURCE_CONSENT : SELLA_EG_SOURCE,
+			];
+
+			if ( $consent ) {
+				$lead['phone']  = $phone;
+				$lead['fields'] = [ 'אישור דיוור' => 'כן' ];
+			}
+
+			sella_leads_add( $lead );
 		}
 	}
 
@@ -405,18 +496,22 @@ function sella_eg_write_order( $data, $order = null ) {
  * already open up to date with it.
  *
  * @param string $email Address.
+ * @param string $phone   Phone number, or an empty string to leave the order's as it is.
+ * @param bool   $consent Whether the shopper consented to marketing; false leaves the order's as it is.
  * @return int Order ID, or 0.
  */
-function sella_eg_pending_order( $email ) {
+function sella_eg_pending_order( $email, $phone = '', $consent = false ) {
 	$existing = sella_eg_session_order();
+	$data     = [
+		'billing_email'  => $email,
+		'payment_method' => $existing ? $existing->get_payment_method() : '',
+	];
 
-	$order_id = sella_eg_write_order(
-		[
-			'billing_email'  => $email,
-			'payment_method' => $existing ? $existing->get_payment_method() : '',
-		],
-		$existing
-	);
+	if ( '' !== $phone ) {
+		$data['billing_phone'] = $phone;
+	}
+
+	$order_id = sella_eg_write_order( $data, $existing );
 
 	$order = $order_id ? wc_get_order( $order_id ) : null;
 
@@ -427,6 +522,13 @@ function sella_eg_pending_order( $email ) {
 	if ( ! $existing ) {
 		$order->update_meta_data( '_sella_pending_from_gate', 1 );
 		$order->add_order_note( 'נפתחה כשהלקוח הזין מייל בחלון שלפני התשלום. ממתינה לתשלום: אם לא תושלם, הלקוח נטש את הקנייה.' );
+		$order->save();
+	}
+
+	// Shown on the order screen as "תוכן שיווקי: אישר/ה" (sella-customer-fields.php).
+	if ( $consent ) {
+		$order->update_meta_data( '_sella_marketing_consent', 'yes' );
+		$order->add_order_note( 'הלקוח אישר בחלון שלפני התשלום לקבל עדכונים במייל וב-SMS.' );
 		$order->save();
 	}
 
@@ -529,7 +631,8 @@ add_action( 'woocommerce_checkout_order_processed', 'sella_eg_drop_pending_order
  * ---------------------------------------------------------------------- */
 
 /**
- * The guest's address in the checkout's email field, if it is still empty.
+ * The guest's address and phone number in the checkout's fields, if they are
+ * still empty. A number changed at the checkout since the popup comes first.
  *
  * @param mixed  $value Field value.
  * @param string $input Field name.
@@ -538,6 +641,12 @@ add_action( 'woocommerce_checkout_order_processed', 'sella_eg_drop_pending_order
 function sella_eg_checkout_value( $value, $input ) {
 	if ( 'billing_email' === $input && ! $value && ! is_user_logged_in() ) {
 		$guest = sella_eg_guest_email();
+
+		return $guest ? $guest : $value;
+	}
+
+	if ( 'billing_phone' === $input && ! $value && ! is_user_logged_in() && ! ( WC()->customer && WC()->customer->get_billing_phone() ) ) {
+		$guest = sella_eg_guest_phone();
 
 		return $guest ? $guest : $value;
 	}

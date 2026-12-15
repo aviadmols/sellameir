@@ -579,8 +579,9 @@ function sella_at_channels() {
 			array(
 				'label'  => 'מייל לפני תשלום',
 				'kind'   => 'checkout_email',
-				'note'   => 'הפופאפ שמבקש מייל לפני המעבר לתשלום',
-				'own'    => array( '{email}' ),
+				'note'   => 'הפופאפ שמבקש מייל לפני המעבר לתשלום; הנייד נשלח רק ממי שסימן אישור דיוור',
+				'fields' => array( 'אישור דיוור' ),
+				'own'    => array( '{email}', '{phone}' ),
 				'person' => false,
 				'places' => $checkout > 0 ? array( 'post:' . $checkout ) : array( 'site' ),
 			)
